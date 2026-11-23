@@ -37,16 +37,24 @@ class BlackboardClient:
         res.raise_for_status()
         return res.json()
 
-    def get_open_positions(self) -> dict[str, dict]:
+    def get_open_positions(self) -> tuple[dict[str, dict], dict[str, str]]:
+        """보유 포지션 딕셔너리와 거래소(venue)별 상태 딕셔너리를 함께 반환"""
         data = self._get("/positions")
-        positions: dict[str, dict] = {}
 
+        venues_raw = data.get("venues", {}) if isinstance(data, dict) else {}
+        venue_statuses = {
+            v: str(info.get("status", "")).lower()
+            for v, info in venues_raw.items()
+            if isinstance(info, dict)
+        }
+
+        positions: dict[str, dict] = {}
         for item in extract_items(data):
             symbol = item.get("displayName") or item.get("symbol", "UNKNOWN")
             raw_side = str(item.get("side", "")).lower()
             side_kr = "롱" if raw_side == "long" else "숏" if raw_side == "short" else raw_side
             venue = item.get("venue", "")
-            pos_key = item.get("key") or f"{venue}:{symbol}:{raw_side}"
+            pos_key = f"{venue}:{symbol}:{raw_side}"
 
             positions[pos_key] = {
                 "key": pos_key,
@@ -55,27 +63,20 @@ class BlackboardClient:
                 "side": side_kr,
                 "raw_side": raw_side,
                 "venue": venue,
-                "entry": to_float(item.get("entryPrice") or item.get("entryPx")),
-                "notional": to_float(item.get("notionalUsd") or item.get("sizeUsd")),
-                "size": to_float(item.get("size") or item.get("quantity")),
+                "entry": to_float(item.get("entryPrice")),
+                "notional": to_float(item.get("notionalUsd")),
                 "leverage": item.get("leverage", "-"),
             }
-        return positions
+        return positions, venue_statuses
 
-    def get_latest_closed(self, pos_key: str, symbol: str, raw_side: str) -> dict | None:
+    def get_latest_closed(self, venue: str, symbol: str, raw_side: str) -> dict | None:
         try:
             data = self._get("/closed-positions?limit=10&venue=all&page=1")
-            items = extract_items(data)
-
-            # 1순위: 고유 key 일치
-            for item in items:
-                if item.get("key") == pos_key:
-                    return item
-
-            # 2순위: 종목 + 방향 일치 (가장 최근 건)
-            for item in items:
+            for item in extract_items(data):
                 item_sym = item.get("displayName") or item.get("symbol")
-                if item_sym == symbol and str(item.get("side", "")).lower() == raw_side:
+                item_side = str(item.get("side", "")).lower()
+                item_venue = item.get("venue", "")
+                if item_venue == venue and item_sym == symbol and item_side == raw_side:
                     return item
         except requests.RequestException:
             pass
