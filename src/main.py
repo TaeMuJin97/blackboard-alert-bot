@@ -21,14 +21,12 @@ def now_kst() -> str:
 
 
 def is_position_added(old: dict, curr: dict) -> bool:
-    """단순 시세 변동이 아닌 실제 추가 진입 여부 판별"""
-    # 1) 수량(size) 필드가 존재하면 수량 증가로 정확히 판별
-    if old["size"] > 0 and curr["size"] > old["size"] * 1.01:
-        return True
-    # 2) 수량이 없을 때는 평단가 변동 + 규모 5% 이상 증가 동시 충족 시 판별
-    entry_changed = abs(curr["entry"] - old["entry"]) > 1e-6
-    notional_jumped = old["notional"] > 0 and curr["notional"] > old["notional"] * 1.05
-    return entry_changed and notional_jumped
+    """단순 시세 변동이 아닌 실제 추가 진입 여부 판별 (진입 평단가 변동 + 규모 증가)"""
+    if old["entry"] <= 0 or old["notional"] <= 0:
+        return False
+    entry_changed = abs(curr["entry"] - old["entry"]) / old["entry"] > 1e-5
+    notional_increased = curr["notional"] > old["notional"] * 1.02
+    return entry_changed and notional_increased
 
 
 def main():
@@ -39,7 +37,7 @@ def main():
     notifier = TelegramNotifier(BOT_TOKEN, CHAT_ID)
 
     # 초기 스냅샷 저장 (시작 시 과거 콜/포지션 중복 알림 방지)
-    prev_positions = client.get_open_positions()
+    prev_positions, _ = client.get_open_positions()
     seen_theses = {t["id"] for t in client.get_theses() if t.get("id")}
 
     start_msg = (
@@ -57,7 +55,7 @@ def main():
 
         try:
             # 1. 포지션 변동 체크
-            curr_positions = client.get_open_positions()
+            curr_positions, venue_statuses = client.get_open_positions()
 
             # (1) 신규 진입 & 추가 진입
             for key, p in curr_positions.items():
@@ -79,10 +77,16 @@ def main():
                             f"감지: {ts}"
                         )
 
-            # (2) 포지션 종료
+            # (2) 포지션 종료 (해당 거래소 상태가 정상일 때만 종료 처리)
             for key, old in prev_positions.items():
                 if key not in curr_positions:
-                    closed = client.get_latest_closed(key, old["symbol"], old["raw_side"])
+                    venue = old.get("venue", "")
+                    if venue in venue_statuses and venue_statuses[venue] != "ok":
+                        print(f"[{ts}] {venue} 상태 불안정({venue_statuses[venue]})으로 종료 감지 보류: {old['symbol']}")
+                        curr_positions[key] = old
+                        continue
+
+                    closed = client.get_latest_closed(venue, old["symbol"], old["raw_side"])
                     if closed:
                         exit_px = closed.get("exitPrice", "-")
                         pnl = to_float(closed.get("pnlUsd"))
@@ -106,7 +110,7 @@ def main():
 
             # 2. 신규 콜(theses) 체크
             curr_theses = client.get_theses()
-            for t in reversed(curr_theses):  # 오래된 신규 건부터 순서대로 발송
+            for t in reversed(curr_theses):
                 tid = t.get("id")
                 if tid and tid not in seen_theses:
                     notifier.send(
