@@ -6,10 +6,11 @@ class TelegramNotifier:
         self.bot_token = bot_token
         self.chat_id = chat_id
         self.base_url = f"https://api.telegram.org/bot{bot_token}"
+        self.session = requests.Session()
 
     def send(self, text: str) -> bool:
         try:
-            res = requests.post(
+            res = self.session.post(
                 f"{self.base_url}/sendMessage",
                 json={"chat_id": self.chat_id, "text": text},
                 timeout=10,
