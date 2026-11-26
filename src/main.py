@@ -5,6 +5,7 @@ from dotenv import load_dotenv
 
 from blackboard import BlackboardClient, to_float
 from notifier import TelegramNotifier
+from storage import StateStore
 
 load_dotenv()
 
@@ -12,6 +13,7 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 PROFILE_ID = os.getenv("BLACKBOARD_PROFILE_ID", "")
 POLL_INTERVAL = int(os.getenv("POLL_INTERVAL", "60"))
+MAX_CONSECUTIVE_ERRORS = int(os.getenv("MAX_CONSECUTIVE_ERRORS", "5"))
 
 KST = timezone(timedelta(hours=9))
 
@@ -35,19 +37,30 @@ def main():
 
     client = BlackboardClient(PROFILE_ID)
     notifier = TelegramNotifier(BOT_TOKEN, CHAT_ID)
+    store = StateStore()
 
-    # 초기 스냅샷 저장 (시작 시 과거 콜/포지션 중복 알림 방지)
-    prev_positions, _ = client.get_open_positions()
-    seen_theses = {t["id"] for t in client.get_theses() if t.get("id")}
+    # 저장된 상태가 있으면 복구, 없으면 초기 스냅샷 생성
+    loaded = store.load()
+    if loaded is not None:
+        prev_positions, seen_theses = loaded
+        init_mode = "저장된 상태 복구"
+    else:
+        prev_positions, _ = client.get_open_positions()
+        seen_theses = {t["id"] for t in client.get_theses() if t.get("id")}
+        store.save(prev_positions, seen_theses)
+        init_mode = "신규 스냅샷 생성"
 
     start_msg = (
-        f"✅ buylowchallenge 개인 알림 봇 시작\n"
-        f"• 현재 보유 포지션: {len(prev_positions)}개\n"
+        f"✅ buylowchallenge 개인 알림 봇 시작 ({init_mode})\n"
+        f"• 추적 중인 포지션: {len(prev_positions)}개\n"
         f"• 추적 중인 기존 콜: {len(seen_theses)}건\n"
         f"• 확인 주기: {POLL_INTERVAL}초 ({now_kst()})"
     )
     print(start_msg)
     notifier.send(start_msg)
+
+    consecutive_errors = 0
+    error_alert_sent = False
 
     while True:
         time.sleep(POLL_INTERVAL)
@@ -122,10 +135,27 @@ def main():
                     )
                     seen_theses.add(tid)
 
+            # 3. 최신 상태 디스크 저장 및 장애 복구 알림 처리
+            store.save(prev_positions, seen_theses)
+
+            if error_alert_sent:
+                notifier.send(f"✅ 블랙보드 API 연결이 정상 복구되었습니다. ({ts})")
+                error_alert_sent = False
+            consecutive_errors = 0
+
             print(f"[{ts}] 정상 확인 완료 (보유 포지션 {len(curr_positions)}개)")
 
         except Exception as e:
-            print(f"[{ts}] 루프 에러 (다음 주기에 재시도): {e}")
+            consecutive_errors += 1
+            print(f"[{ts}] 루프 에러 ({consecutive_errors}회 연속): {e}")
+
+            if consecutive_errors >= MAX_CONSECUTIVE_ERRORS and not error_alert_sent:
+                notifier.send(
+                    f"⚠️ 봇 API 호출 {consecutive_errors}회 연속 실패\n"
+                    f"원인: {e}\n"
+                    f"시각: {ts}"
+                )
+                error_alert_sent = True
 
 
 if __name__ == "__main__":
