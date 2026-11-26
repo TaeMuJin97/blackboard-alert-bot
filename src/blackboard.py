@@ -1,3 +1,5 @@
+import time
+from datetime import datetime, timezone
 import requests
 
 
@@ -18,22 +20,37 @@ def extract_items(payload) -> list:
     return []
 
 
+def is_recent_close(closed_at: str | None, max_age_sec: int = 600) -> bool:
+    """종료 시각이 최근 10분 이내인지 확인해 과거 동일 종목 종료 내역 오매칭 방지"""
+    if not closed_at:
+        return False
+    try:
+        dt = datetime.fromisoformat(closed_at.replace("Z", "+00:00"))
+        age = (datetime.now(timezone.utc) - dt).total_seconds()
+        return -60 <= age <= max_age_sec
+    except ValueError:
+        return False
+
+
 class BlackboardClient:
     def __init__(self, profile_id: str):
         self.base_url = f"https://api.blackboard.exchange/api/profiles/{profile_id}"
-        self.headers = {
-            "accept": "application/json",
-            "origin": "https://app.blackboard.fi",
-            "referer": "https://app.blackboard.fi/",
-            "user-agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/157.0.0.0 Safari/537.36"
-            ),
-        }
+        self.session = requests.Session()
+        self.session.headers.update(
+            {
+                "accept": "application/json",
+                "origin": "https://app.blackboard.fi",
+                "referer": "https://app.blackboard.fi/",
+                "user-agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/157.0.0.0 Safari/537.36"
+                ),
+            }
+        )
 
     def _get(self, path: str) -> dict | list:
-        res = requests.get(f"{self.base_url}{path}", headers=self.headers, timeout=10)
+        res = self.session.get(f"{self.base_url}{path}", timeout=10)
         res.raise_for_status()
         return res.json()
 
@@ -69,17 +86,33 @@ class BlackboardClient:
             }
         return positions, venue_statuses
 
-    def get_latest_closed(self, venue: str, symbol: str, raw_side: str) -> dict | None:
-        try:
-            data = self._get("/closed-positions?limit=10&venue=all&page=1")
-            for item in extract_items(data):
-                item_sym = item.get("displayName") or item.get("symbol")
-                item_side = str(item.get("side", "")).lower()
-                item_venue = item.get("venue", "")
-                if item_venue == venue and item_sym == symbol and item_side == raw_side:
-                    return item
-        except requests.RequestException:
-            pass
+    def get_latest_closed(
+        self,
+        venue: str,
+        symbol: str,
+        raw_side: str,
+        retries: int = 3,
+        delay: float = 2.5,
+    ) -> dict | None:
+        """API 반영 지연을 대비해 최대 retries회 재시도하며 최근 종료 내역 매칭"""
+        for attempt in range(retries):
+            if attempt > 0:
+                time.sleep(delay)
+            try:
+                data = self._get("/closed-positions?limit=10&venue=all&page=1")
+                for item in extract_items(data):
+                    item_sym = item.get("displayName") or item.get("symbol")
+                    item_side = str(item.get("side", "")).lower()
+                    item_venue = item.get("venue", "")
+                    if (
+                        item_venue == venue
+                        and item_sym == symbol
+                        and item_side == raw_side
+                        and is_recent_close(item.get("closedAt"))
+                    ):
+                        return item
+            except requests.RequestException:
+                pass
         return None
 
     def get_theses(self) -> list[dict]:
