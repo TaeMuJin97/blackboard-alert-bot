@@ -1,12 +1,12 @@
 # Blackboard Position & Call Alert Bot
 
-[Blackboard](https://app.blackboard.fi) 트레이더의 실시간 포지션 변동과 신규 콜을 감지하는 텔레그램 알림 봇입니다.
+[Blackboard](https://app.blackboard.fi) 트레이더의 실시간 포지션 변동(신규 진입·추가 진입·종료)과 신규 콜(Theses)을 1분 주기로 감지해 개인 텔레그램으로 전송하는 24시간 자동 알림 봇입니다.
 
 <p align="left">
   <img src="docs/alert-sample.png" width="360" alt="텔레그램 알림 예시" />
 </p>
 
-[Blackboard](https://app.blackboard.fi) 트레이더의 실시간 포지션 변동(신규 진입·추가 진입·종료)과 신규 콜(Theses)을 1분 주기로 감지해 개인 텔레그램으로 전송하는 24시간 자동 알림 봇입니다.
+
 
 ## 프로젝트 배경
 
